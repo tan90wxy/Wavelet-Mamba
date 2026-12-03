@@ -11,14 +11,16 @@ Usage
 -----
     python evaluate.py --ckpt weights/<checkpoint>.pth
     python evaluate.py --ckpt weights/<checkpoint>.pth --dataset Vaihingen
+    python evaluate.py --ckpt weights/<checkpoint>.pth --arch nonwave
 
 The dataset must be arranged as
 
     datasets/<name>/test/           test images  (.png/.tif)
     datasets/<name>/test_labels/    test labels  (RGB colour maps, same names)
 
-and the checkpoint must be a ``state_dict`` of ``GAN.Generator`` saved by
-``train_4.py``.
+and the checkpoint must be a ``state_dict`` of the generator selected by
+``--arch`` (``GAN.Generator`` for ``full``, ``GAN_nonwave.Generator`` for
+``nonwave``) and saved by ``train_4.py`` with the same architecture.
 """
 
 from __future__ import annotations
@@ -31,9 +33,9 @@ from tqdm import tqdm
 
 from model import BasicDataset
 from model.Metrics import ConfusionMatrix, metric
-from GAN import Generator
 
 NUM_CLASSES = 6
+ARCHS = ('full', 'nonwave')
 
 
 def main() -> None:
@@ -42,6 +44,8 @@ def main() -> None:
     ap.add_argument('--dataset', default='test', help='folder name under ./datasets')
     ap.add_argument('--batch-size', type=int, default=4)
     ap.add_argument('--num-workers', type=int, default=0)
+    ap.add_argument('--arch', choices=ARCHS, default='full',
+                    help="'full' for GAN.py, 'nonwave' for the GAN_nonwave.py ablation")
     args = ap.parse_args()
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -54,7 +58,12 @@ def main() -> None:
         num_workers=args.num_workers, pin_memory=True,
     )
 
-    # Same configuration as in train_4.py
+    # Same configuration as in train_4.py; the checkpoint must come from the
+    # same architecture variant that is selected here.
+    if args.arch == 'nonwave':
+        from GAN_nonwave import Generator
+    else:
+        from GAN import Generator
     G = Generator(in_ch=3, base_ch=32, num_stages=4, num_classes=NUM_CLASSES).to(device)
     state = torch.load(args.ckpt, map_location=device)
     if isinstance(state, dict) and 'state_dict' in state:

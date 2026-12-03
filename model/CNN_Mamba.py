@@ -304,28 +304,38 @@ class CrossGuidedMambaDWConv(nn.Module):
         # ── 输出投影 ──────────────────────────────────────────────
         return self.act(self.drop(self.fc2(x_fused)))
 
-# 修复 CAB 类，使其真正使用 weights 和 conv2/3/4
-class FixedCAB(nn.Module):
-    """修复后的 CAB，使用可学习权重进行加权融合，并对每个输出使用通道注意力和卷积精化"""
+# 自适应版 CAB：跨尺度权重由输入特征逐样本生成，而非训练后固定的全局参数
+class AdaptiveCAB(nn.Module):
+    """CAB，使用逐输入生成的自适应权重进行加权融合，并对每个输出使用通道注意力和卷积精化"""
     def __init__(self, eps=1e-8):
         super().__init__()
         channels = 144  # 假设统一通道数，实际应可配置
         self.eps = eps
 
-        # 每个尺度的融合权重 (BiFPN 风格，3 个输入源)
-        self.weights0 = nn.Parameter(torch.ones(3, dtype=torch.float32), requires_grad=True)
+        def make_gate():
+            hidden = max(channels // 8, 8)
+            return nn.Sequential(
+                nn.AdaptiveAvgPool2d(1),
+                nn.Conv2d(channels, hidden, 1, bias=False),
+                nn.ReLU6(inplace=True),
+                nn.Conv2d(hidden, 3, 1, bias=False),
+                nn.Softmax(dim=1),
+            )
+
+        # 每个尺度的自适应融合权重 (BiFPN 风格，3 个输入源)
+        self.gate0 = make_gate()
         self.attention0 = channelattention(channels)
         self.conv4 = ConvBNReLU(channels, channels, 1)
 
-        self.weights1 = nn.Parameter(torch.ones(3, dtype=torch.float32), requires_grad=True)
+        self.gate1 = make_gate()
         self.attention1 = channelattention(channels)
         self.conv3 = ConvBNReLU(channels, channels, 1)
 
-        self.weights2 = nn.Parameter(torch.ones(3, dtype=torch.float32), requires_grad=True)
+        self.gate2 = make_gate()
         self.attention2 = channelattention(channels)
         self.conv2 = ConvBNReLU(channels, channels, 1)
 
-        self.weights3 = nn.Parameter(torch.ones(3, dtype=torch.float32), requires_grad=True)
+        self.gate3 = make_gate()
         self.attention3 = channelattention(channels)
         self.conv1 = ConvBNReLU(channels, channels, 1)
 
@@ -336,10 +346,9 @@ class FixedCAB(nn.Module):
         feat1_4 = F.interpolate(res1, size=(h, w), mode='bilinear')
         feat2_4 = F.interpolate(res2, size=(h, w), mode='bilinear')
         feat3_4 = F.interpolate(res3, size=(h, w), mode='bilinear')
-        # 加权融合 (3 个源: res1, res2, res3)
-        w0 = F.relu6(self.weights0)
-        w0 = w0 / (torch.sum(w0) + self.eps)
-        out1 = w0[0] * feat1_4 + w0[1] * feat2_4 + w0[2] * feat3_4 + res4
+        # 自适应加权融合 (3 个源: res1, res2, res3)，权重由 res4 全局统计量生成
+        w0 = self.gate0(res4)                                 # [B, 3, 1, 1]
+        out1 = w0[:, 0:1] * feat1_4 + w0[:, 1:2] * feat2_4 + w0[:, 2:3] * feat3_4 + res4
         out1 = self.attention0(out1)
         out1 = self.conv4(out1)  # 精化
 
@@ -348,9 +357,8 @@ class FixedCAB(nn.Module):
         feat1_3 = F.interpolate(res1, size=(h, w), mode='bilinear')
         feat2_3 = F.interpolate(res2, size=(h, w), mode='bilinear')
         feat4_3 = F.interpolate(res4, size=(h, w), mode='bilinear')
-        w1 = F.relu6(self.weights1)
-        w1 = w1 / (torch.sum(w1) + self.eps)
-        out2 = w1[0] * feat1_3 + w1[1] * feat2_3 + w1[2] * feat4_3 + res3
+        w1 = self.gate1(res3)                                 # [B, 3, 1, 1]
+        out2 = w1[:, 0:1] * feat1_3 + w1[:, 1:2] * feat2_3 + w1[:, 2:3] * feat4_3 + res3
         out2 = self.attention1(out2)
         out2 = self.conv3(out2)
 
@@ -359,9 +367,8 @@ class FixedCAB(nn.Module):
         feat1_2 = F.interpolate(res1, size=(h, w), mode='bilinear')
         feat3_2 = F.interpolate(res3, size=(h, w), mode='bilinear')
         feat4_2 = F.interpolate(res4, size=(h, w), mode='bilinear')
-        w2 = F.relu6(self.weights2)
-        w2 = w2 / (torch.sum(w2) + self.eps)
-        out3 = w2[0] * feat1_2 + w2[1] * res2 + w2[2] * feat3_2 + feat4_2
+        w2 = self.gate2(res2)                                 # [B, 3, 1, 1]
+        out3 = w2[:, 0:1] * feat1_2 + w2[:, 1:2] * res2 + w2[:, 2:3] * feat3_2 + feat4_2
         out3 = self.attention2(out3)
         out3 = self.conv2(out3)
 
@@ -370,9 +377,8 @@ class FixedCAB(nn.Module):
         feat2_1 = F.interpolate(res2, size=(h, w), mode='bilinear')
         feat3_1 = F.interpolate(res3, size=(h, w), mode='bilinear')
         feat4_1 = F.interpolate(res4, size=(h, w), mode='bilinear')
-        w3 = F.relu6(self.weights3)
-        w3 = w3 / (torch.sum(w3) + self.eps)
-        out4 = w3[0] * res1 + w3[1] * feat2_1 + w3[2] * feat3_1 + feat4_1
+        w3 = self.gate3(res1)                                 # [B, 3, 1, 1]
+        out4 = w3[:, 0:1] * res1 + w3[:, 1:2] * feat2_1 + w3[:, 2:3] * feat3_1 + feat4_1
         out4 = self.attention3(out4)
         out4 = self.conv1(out4)
 
@@ -435,8 +441,15 @@ class Fusion(nn.Module):
     def __init__(self, dim, eps=1e-8):
         super(Fusion, self).__init__()
         self.dim = dim
-        self.weights = nn.Parameter(torch.ones(2, dtype=torch.float32), requires_grad=True)
         self.eps = eps
+        hidden = max(dim // 8, 8)
+        self.gate = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Conv2d(dim * 2, hidden, 1, bias=False),
+            nn.ReLU6(inplace=True),
+            nn.Conv2d(hidden, 2, 1, bias=False),
+            nn.Softmax(dim=1),
+        )
         self.post_conv = SeparableConvBNReLU(dim, dim, 5)
         self.upsample = nn.ConvTranspose2d(dim, dim, kernel_size=2, stride=2)
 
@@ -455,10 +468,9 @@ class Fusion(nn.Module):
         if b.shape[-2] != target_h or b.shape[-1] != target_w:
             b = F.interpolate(b, size=(target_h, target_w), mode='bilinear', align_corners=False)
 
-        # 可学习加权融合
-        weights = F.relu6(self.weights)
-        fuse_weights = weights / (torch.sum(weights) + self.eps)
-        out = fuse_weights[0] * b + fuse_weights[1] * a
+        # 自适应加权融合：权重由两路拼接特征的全局统计量逐输入生成
+        fuse_weights = self.gate(torch.cat([b, a], dim=1))    # [B, 2, 1, 1]
+        out = fuse_weights[:, 0:1] * b + fuse_weights[:, 1:2] * a
         return self.post_conv(out)
 
 
@@ -484,8 +496,8 @@ class DualEncoderFusionNet(nn.Module):
             self.proj_mamba.append(ConvBNReLU(ch, 144, 1))
             ch *= 2
 
-        # CAB (使用修复版)
-        self.cab = FixedCAB()
+        # CAB (自适应权重版)
+        self.cab = AdaptiveCAB()
 
         # 对应阶段融合模块
         self.fusions = nn.ModuleList([Fusion(144) for _ in range(num_stages)])

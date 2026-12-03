@@ -26,18 +26,37 @@ The generator (dual encoder + AFE + wavelet branch), the discriminator coupling 
 adversarial training schedule are the contributions of this work. The original MF-Mamba
 citation is reproduced at the end of this file; please cite it together with this paper.
 
+The MF-Mamba baseline networks themselves (`MF_Mamba.py`, `GT_Net.py`, `model/MF_Mamba.py`,
+`model/swinT.py`) and the scripts that trained them are **not** included, because they are
+not part of this work's contribution. Only the reusable backbone and utility code is kept.
+
+## Adaptive fusion weights
+
+Both weight sets used by the generator are generated **per input** rather than being
+global constants learned once:
+
+| Module | Where | Weight generation |
+|---|---|---|
+| `AdaptiveCAB` (AFE) | `GAN.py`, `model/CNN_Mamba.py` | GAP → 1×1 Conv → ReLU6 → 1×1 Conv → Softmax over the three cross-scale sources, computed per level and per sample |
+| `Fusion` (cross-branch) | `GAN.py`, `GAN_nonwave.py`, `model/CNN_Mamba.py` | GAP on the concatenation of the two branch features → 1×1 Conv → ReLU6 → 1×1 Conv → Softmax over the two branches, per sample |
+
+An earlier version stored each weight set as a single `nn.Parameter` vector, which makes
+the weights input-independent after training. The gates add about 31 k parameters in total
+(at `proj_ch = 144`), so the parameter count reported in the manuscript must be re-measured
+after retraining with this code.
+
 ## Repository layout
 
 | Path | Content |
 |---|---|
-| `GAN.py` | Generator (`DualEncoderFusionNet`: CNN encoder + Mamba-DWConv encoder + CAB + stage-wise fusion) and the discriminator of the full model, **with** the wavelet branch |
-| `GAN_nonwave.py` | Same generator **without** the wavelet branch (ablation variant) |
-| `train_4.py` | Main training script: two-step G/D updates, linear warm-up of the adversarial weight, best-mIoU checkpointing |
-| `evaluate.py` | Evaluation with a trained checkpoint (same protocol as the validation loop of `train_4.py`) |
-| `model/` | Dataset loader (`Dataset.py`), metrics (`Metrics.py`), segmentation head, Swin/Mamba baselines |
-| `backbone/HRNet/` | HRNet-W18 backbone (config + model) |
-| `Vim.py`, `GT_Net.py`, `MF_Mamba.py` | SS2D / Mamba building blocks and the baseline networks used for comparison |
-| `train*.py`, `test*.py`, `visual.py` | Earlier training/evaluation variants kept for reference (paths and checkpoint names must be edited before use) |
+| `GAN.py` | Full model: generator (`DualEncoderFusionNet`: CNN encoder + Mamba-DWConv encoder with the wavelet/frequency branch + adaptive CAB + adaptive stage-wise fusion) and the discriminator |
+| `GAN_nonwave.py` | Ablation generator with **only** the frequency branch removed; CAB and fusion are identical to `GAN.py` |
+| `train_4.py` | Main training script: two-step G/D updates, linear warm-up of the adversarial weight, best-mIoU checkpointing. Set `WAVELET_MAMBA_ARCH=nonwave` to train the ablation |
+| `evaluate.py` | Evaluation with a trained checkpoint (`--arch full|nonwave`) |
+| `model/Dataset.py`, `model/Metrics.py`, `model/seg.py` | Dataset loader, metrics and segmentation head |
+| `model/CNN_Mamba.py`, `model/Bo_Mamba.py`, `model/Improved_Bo_Mamba_v2.py` | Earlier development variants of the authors' own architecture; not used for the reported results |
+| `backbone/HRNet/` | HRNet-W18 backbone (config + model), used by the development variants |
+| `Vim.py` | 8-direction selective-scan (SS2D) implementation used by every generator |
 | `imgs/` | Figures |
 
 ## Environment
@@ -83,7 +102,8 @@ not stored here because of their size.
 Set `DATASET` in `train_4.py` to the folder name under `datasets/`, then run
 
 ```bash
-python train_4.py
+python train_4.py                        # full model
+WAVELET_MAMBA_ARCH=nonwave python train_4.py   # frequency-branch ablation
 ```
 
 The script writes TensorBoard logs to `runs/GAN_train` and keeps the checkpoint with the
@@ -93,6 +113,7 @@ best validation mIoU under `weights/`.
 
 ```bash
 python evaluate.py --ckpt weights/<checkpoint>.pth --dataset <name>
+python evaluate.py --ckpt weights/<checkpoint>.pth --dataset <name> --arch nonwave
 ```
 
 It reports precision, recall, OA, IoU, FWIoU, mIoU and F1-score over all test pixels, i.e.
@@ -100,8 +121,16 @@ the same numbers that are logged during training.
 
 ## Ablation
 
-Switch `from GAN import Generator` to `from GAN_nonwave import Generator` to train or
-evaluate the variant without the wavelet branch.
+| Variant | How to run |
+|---|---|
+| w/o frequency branch | `WAVELET_MAMBA_ARCH=nonwave python train_4.py` |
+| w/o AFE | set `self.cab = AdaptiveCAB(channels=proj_ch)` to `self.cab = None` in `GAN.py` and use `cnn_feats` directly in `Generator.forward` (the frequency branch stays active) |
+| learned fusion → concat | in `Fusion.forward`, replace the `self.gate(...)` weighted sum with `self.post_conv(torch.cat([b, a], dim=1))` and change `post_conv` to accept `2 * dim` input channels |
+| w/o adversarial term | set `LAMBDA_ADV = 0.0` in `train_4.py` |
+
+Each row must be trained from scratch with the same schedule; the released checkpoints
+were produced before the adaptive gates were introduced, so the reported numbers must be
+re-measured after retraining.
 
 ## Citation
 

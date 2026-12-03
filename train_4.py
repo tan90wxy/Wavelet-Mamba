@@ -42,8 +42,8 @@ from tensorboardX import SummaryWriter
 from model import BasicDataset
 from model.Metrics import metric, ConfusionMatrix
 
-# ── GAN 核心模块（来自 GAN.py）──────────────────────────────
-from GAN import Generator, Discriminator
+# ── GAN 核心模块（Generator 按 ARCH 选择，见下）─────────────
+from GAN import Discriminator
 
 
 warnings.filterwarnings('ignore')
@@ -76,6 +76,12 @@ LOG_DIR         : str = './runs/GAN_train'
 
 # 随机种子（可复现性）
 SEED: int = 42
+
+# 架构变体：'full' = GAN.py（默认，含频率分支）
+#           'nonwave' = GAN_nonwave.py（消融：仅移除频率分支）
+# 通过环境变量选择，避免复制训练脚本：
+#   WAVELET_MAMBA_ARCH=nonwave python train_4.py
+ARCH: str = os.environ.get('WAVELET_MAMBA_ARCH', 'full').strip().lower()
 
 
 # ============================================================
@@ -149,6 +155,15 @@ def main() -> None:
     print(f'[INFO] Train samples: {len(train_ds)}, Test samples: {len(test_ds)}')
 
     # ── 模型初始化 ───────────────────────────────────────────
+    if ARCH == 'nonwave':
+        from GAN_nonwave import Generator
+    elif ARCH == 'full':
+        from GAN import Generator
+    else:
+        raise ValueError(
+            f"Unknown WAVELET_MAMBA_ARCH={ARCH!r}; use 'full' or 'nonwave'."
+        )
+    print(f'[INFO] Generator: {ARCH}')
     G = Generator(
         in_ch=3, base_ch=BASE_CH, num_stages=NUM_STAGES,
         num_classes=NUM_CLASSES,

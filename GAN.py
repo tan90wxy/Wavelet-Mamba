@@ -279,9 +279,14 @@ class CrossGuidedMambaDWConv(nn.Module):
 # 五、CAB 精化模块（BiFPN 风格多尺度加权融合）
 # ============================================================
 
-class FixedCAB(nn.Module):
+class AdaptiveCAB(nn.Module):
     """
     BiFPN 风格多尺度上下文聚合模块（Cross-scale Attention Block）。
+
+    与早期版本的区别：每个层级的三路跨尺度权重不再是一个全局
+    nn.Parameter，而是由该层级特征图的全局统计量经一个小型门控网络
+    （GAP → 1x1 Conv → ReLU6 → 1x1 Conv → Softmax）逐输入生成，因此
+    权重随输入内容变化，而不是训练结束后固定。
 
     输入  : 四个不同分辨率的特征图（从大到小：res1, res2, res3, res4）
     输出  : 同等尺度的精化特征（out1 最小, out4 最大）
@@ -292,19 +297,29 @@ class FixedCAB(nn.Module):
         super().__init__()
         self.eps = eps
 
-        self.weights0    = nn.Parameter(torch.ones(3), requires_grad=True)
+        def make_gate() -> nn.Sequential:
+            hidden = max(channels // 8, 8)
+            return nn.Sequential(
+                nn.AdaptiveAvgPool2d(1),
+                nn.Conv2d(channels, hidden, 1, bias=False),
+                nn.ReLU6(inplace=True),
+                nn.Conv2d(hidden, 3, 1, bias=False),
+                nn.Softmax(dim=1),
+            )
+
+        self.gate0       = make_gate()
         self.attention0  = channelattention(channels)
         self.conv4       = ConvBNReLU(channels, channels, 1)
 
-        self.weights1    = nn.Parameter(torch.ones(3), requires_grad=True)
+        self.gate1       = make_gate()
         self.attention1  = channelattention(channels)
         self.conv3       = ConvBNReLU(channels, channels, 1)
 
-        self.weights2    = nn.Parameter(torch.ones(3), requires_grad=True)
+        self.gate2       = make_gate()
         self.attention2  = channelattention(channels)
         self.conv2       = ConvBNReLU(channels, channels, 1)
 
-        self.weights3    = nn.Parameter(torch.ones(3), requires_grad=True)
+        self.gate3       = make_gate()
         self.attention3  = channelattention(channels)
         self.conv1       = ConvBNReLU(channels, channels, 1)
 
@@ -320,9 +335,9 @@ class FixedCAB(nn.Module):
         feat1_4 = F.interpolate(res1, (h, w), mode='bilinear', align_corners=False)
         feat2_4 = F.interpolate(res2, (h, w), mode='bilinear', align_corners=False)
         feat3_4 = F.interpolate(res3, (h, w), mode='bilinear', align_corners=False)
-        w0      = F.relu6(self.weights0) / (F.relu6(self.weights0).sum() + self.eps)
+        w0      = self.gate0(res4)                            # [B, 3, 1, 1]
         out1    = self.conv4(self.attention0(
-            w0[0] * feat1_4 + w0[1] * feat2_4 + w0[2] * feat3_4 + res4
+            w0[:, 0:1] * feat1_4 + w0[:, 1:2] * feat2_4 + w0[:, 2:3] * feat3_4 + res4
         ))
 
         # 第 3 层
@@ -330,9 +345,9 @@ class FixedCAB(nn.Module):
         feat1_3 = F.interpolate(res1, (h, w), mode='bilinear', align_corners=False)
         feat2_3 = F.interpolate(res2, (h, w), mode='bilinear', align_corners=False)
         feat4_3 = F.interpolate(res4, (h, w), mode='bilinear', align_corners=False)
-        w1      = F.relu6(self.weights1) / (F.relu6(self.weights1).sum() + self.eps)
+        w1      = self.gate1(res3)                            # [B, 3, 1, 1]
         out2    = self.conv3(self.attention1(
-            w1[0] * feat1_3 + w1[1] * feat2_3 + w1[2] * feat4_3 + res3
+            w1[:, 0:1] * feat1_3 + w1[:, 1:2] * feat2_3 + w1[:, 2:3] * feat4_3 + res3
         ))
 
         # 第 2 层
@@ -340,9 +355,9 @@ class FixedCAB(nn.Module):
         feat1_2 = F.interpolate(res1, (h, w), mode='bilinear', align_corners=False)
         feat3_2 = F.interpolate(res3, (h, w), mode='bilinear', align_corners=False)
         feat4_2 = F.interpolate(res4, (h, w), mode='bilinear', align_corners=False)
-        w2      = F.relu6(self.weights2) / (F.relu6(self.weights2).sum() + self.eps)
+        w2      = self.gate2(res2)                            # [B, 3, 1, 1]
         out3    = self.conv2(self.attention2(
-            w2[0] * feat1_2 + w2[1] * res2 + w2[2] * feat3_2 + feat4_2
+            w2[:, 0:1] * feat1_2 + w2[:, 1:2] * res2 + w2[:, 2:3] * feat3_2 + feat4_2
         ))
 
         # 第 1 层（最大尺度）
@@ -350,9 +365,9 @@ class FixedCAB(nn.Module):
         feat2_1 = F.interpolate(res2, (h, w), mode='bilinear', align_corners=False)
         feat3_1 = F.interpolate(res3, (h, w), mode='bilinear', align_corners=False)
         feat4_1 = F.interpolate(res4, (h, w), mode='bilinear', align_corners=False)
-        w3      = F.relu6(self.weights3) / (F.relu6(self.weights3).sum() + self.eps)
+        w3      = self.gate3(res1)                            # [B, 3, 1, 1]
         out4    = self.conv1(self.attention3(
-            w3[0] * res1 + w3[1] * feat2_1 + w3[2] * feat3_1 + feat4_1
+            w3[:, 0:1] * res1 + w3[:, 1:2] * feat2_1 + w3[:, 2:3] * feat3_1 + feat4_1
         ))
 
         return out1, out2, out3, out4
@@ -421,12 +436,23 @@ class MambaDWEncoder(nn.Module):
 # ============================================================
 
 class Fusion(nn.Module):
-    """双输入可学习加权融合，自动对齐分辨率（双线性插值到较大分辨率）"""
+    """双输入加权融合，自动对齐分辨率（双线性插值到较大分辨率）。
+
+    两路权重由拼接特征的全局统计量经门控网络（GAP → 1x1 Conv → ReLU6
+    → 1x1 Conv → Softmax）逐输入生成，而不是训练结束后固定的常数向量。
+    """
 
     def __init__(self, dim: int, eps: float = 1e-8):
         super().__init__()
-        self.weights   = nn.Parameter(torch.ones(2, dtype=torch.float32), requires_grad=True)
         self.eps       = eps
+        hidden = max(dim // 8, 8)
+        self.gate = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Conv2d(dim * 2, hidden, 1, bias=False),
+            nn.ReLU6(inplace=True),
+            nn.Conv2d(hidden, 2, 1, bias=False),
+            nn.Softmax(dim=1),
+        )
         self.post_conv = SeparableConvBNReLU(dim, dim, 5)
 
     def forward(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
@@ -436,8 +462,8 @@ class Fusion(nn.Module):
             a = F.interpolate(a, (th, tw), mode='bilinear', align_corners=False)
         if b.shape[-2] != th or b.shape[-1] != tw:
             b = F.interpolate(b, (th, tw), mode='bilinear', align_corners=False)
-        w      = F.relu6(self.weights) / (F.relu6(self.weights).sum() + self.eps)
-        return self.post_conv(w[0] * b + w[1] * a)
+        w      = self.gate(torch.cat([b, a], dim=1))          # [B, 2, 1, 1]
+        return self.post_conv(w[:, 0:1] * b + w[:, 1:2] * a)
 
 
 # ============================================================
@@ -475,7 +501,7 @@ class Generator(nn.Module):
             ch *= 2
 
         # CAB 精化（BiFPN 多尺度）
-        self.cab = FixedCAB(channels=proj_ch)
+        self.cab = AdaptiveCAB(channels=proj_ch)
 
         # 对应阶段特征融合
         self.fusions = nn.ModuleList([Fusion(proj_ch) for _ in range(num_stages)])
