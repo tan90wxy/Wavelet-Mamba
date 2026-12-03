@@ -520,7 +520,7 @@ class Improved_Bo_Mamba_v2(nn.Module):
 if __name__ == '__main__':
     from thop import profile, clever_format
     DEVICE = torch.device('cuda:0') if torch.cuda.is_available() else torch.device('cpu')
-    x   = torch.randn(1, 3, 512, 512).to(DEVICE)
+    x   = torch.randn(1, 3, 256, 256).to(DEVICE)
     net = Improved_Bo_Mamba_v2().to(DEVICE)
     with torch.no_grad():
         out = net(x)

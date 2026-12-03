@@ -834,7 +834,7 @@ if __name__ == '__main__':
     DEVICE = torch.device('cuda:1') if torch.cuda.is_available() else torch.device('cpu')
     print(f'Device: {DEVICE}')
 
-    x   = torch.randn(1, 3, 512, 512).to(DEVICE)
+    x   = torch.randn(1, 3, 256, 256).to(DEVICE)
     net = Bo_Mamba().to(DEVICE)
 
     with torch.no_grad():

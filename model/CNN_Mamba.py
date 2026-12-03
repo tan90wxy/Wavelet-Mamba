@@ -548,11 +548,11 @@ class DualEncoderFusionNet(nn.Module):
 # 测试
 if __name__ == '__main__':
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    x = torch.randn(1, 3, 512, 512).to(device)
+    x = torch.randn(1, 3, 256, 256).to(device)
     model = DualEncoderFusionNet(in_ch=3, base_ch=32, num_stages=4, num_classes=6).to(device)
     with torch.no_grad():
         out = model(x)
-    print(f"Output shape: {out.shape}")  # 预期 [1, 6, 512, 512]
+    print(f"Output shape: {out.shape}")  # 预期 [1, 6, 256, 256]
     from thop import profile, clever_format
     flops, params = profile(model, (x,), verbose=False)
     flops_s, params_s = clever_format([flops, params], '%.3f')

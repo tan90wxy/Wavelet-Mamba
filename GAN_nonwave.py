@@ -589,7 +589,7 @@ if __name__ == '__main__':
     from thop import profile, clever_format
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    x = torch.randn(1, 3, 512, 512).to(device)
+    x = torch.randn(1, 3, 256, 256).to(device)
 
     print('=' * 50)
     print('Generator (DualEncoderFusionNet) test')
@@ -597,14 +597,14 @@ if __name__ == '__main__':
     with torch.no_grad():
         t0 = time.time()
         out_g = G(x)
-        print(f'  output shape : {out_g.shape}')   # [1, 6, 512, 512]
+        print(f'  output shape : {out_g.shape}')   # [1, 6, 256, 256]
         print(f'  forward time : {(time.time() - t0) * 1000:.1f} ms')
     flops, params = profile(G, (x,), verbose=False)
     print('  FLOPs/Params :', *clever_format([flops, params], '%.3f'))
 
     print('=' * 50)
     print('Discriminator test')
-    prob_map = torch.softmax(out_g, dim=1)           # [1, 6, 512, 512]
+    prob_map = torch.softmax(out_g, dim=1)           # [1, 6, 256, 256]
     D = Discriminator(num_classes=6, ndf=64).to(device)
     with torch.no_grad():
         out_d = D(prob_map)
