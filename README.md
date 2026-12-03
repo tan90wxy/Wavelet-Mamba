@@ -53,7 +53,7 @@ after retraining with this code.
 | `GAN_nonwave.py` | Ablation generator with **only** the frequency branch removed; CAB and fusion are identical to `GAN.py` |
 | `train_4.py` | Main training script: two-step G/D updates, linear warm-up of the adversarial weight, best-mIoU checkpointing. Set `WAVELET_MAMBA_ARCH=nonwave` to train the ablation |
 | `evaluate.py` | Evaluation with a trained checkpoint (`--arch full|nonwave`) |
-| `model/Dataset.py`, `model/Metrics.py`, `model/seg.py` | Dataset loader, metrics and segmentation head |
+| `model/Dataset.py`, `model/Metrics.py`, `model/seg.py`, `model/losses.py` | Dataset loader, metrics, segmentation head and the segmentation losses of Eqs. (25)-(27) |
 | `model/CNN_Mamba.py`, `model/Bo_Mamba.py`, `model/Improved_Bo_Mamba_v2.py` | Earlier development variants of the authors' own architecture; not used for the reported results |
 | `backbone/HRNet/` | HRNet-W18 backbone (config + model), used by the development variants |
 | `Vim.py` | 8-direction selective-scan (SS2D) implementation used by every generator |
