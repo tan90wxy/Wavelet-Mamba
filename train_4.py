@@ -8,8 +8,9 @@ train_4.py
 每个 iteration 执行两步更新：
 
 Step-1  训练 Discriminator（D）
-    · 真样本：one-hot(GT label)          → D 输出接近 1
-    · 假样本：softmax(Generator 输出).detach() → D 输出接近 0
+    · 真样本：one-hot(GT label)                    → D 输出接近 1
+    · 假样本：argmax(Generator 输出) 的 one-hot 图  → D 输出接近 0
+      （用 one-hot 而非连续 softmax，避免 D 利用 "软/硬" 取值捷径）
     · 损失：loss_D = BCE(d_real, 1) + BCE(d_fake, 0)
 
 Step-2  训练 Generator（G）
@@ -225,10 +226,13 @@ def main() -> None:
             # ────────────────────────────────────────────────────
             with torch.no_grad():
                 fake_logits = G(imgs)                         # [B, C, H, W]
-            fake_prob = torch.softmax(fake_logits, dim=1)    # 连续概率图给 D
+            # 更新 D 时把生成图转成 one-hot，避免 D 仅凭 "软/硬" 取值区分真伪
+            # （real 为 one-hot GT；若 fake 用连续 softmax，D 可利用该捷径）。
+            # G 的对抗损失仍用概率图，以保留对 G 的梯度。
+            fake_hard = to_one_hot(fake_logits.argmax(dim=1), NUM_CLASSES)
 
             d_real  = D(real_prob)                           # [B, C, H', W']
-            d_fake  = D(fake_prob)                           # [B, C, H', W']
+            d_fake  = D(fake_hard)                           # [B, C, H', W']
 
             loss_D_real = criterion_adv(d_real, torch.ones_like(d_real))
             loss_D_fake = criterion_adv(d_fake, torch.zeros_like(d_fake))
